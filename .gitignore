@@ -1,0 +1,6 @@
+*.elc
+*~
+latex-index-pulldown.info
+dir
+latex-index-pulldown.html
+latex-index-pulldown.pdf

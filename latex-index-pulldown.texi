@@ -1,0 +1,450 @@
+\input texinfo    @c -*- texinfo -*-
+@c %**start of header
+@setfilename latex-index-pulldown.info
+@settitle LaTeX Index Pulldown Manual
+@documentencoding UTF-8
+@documentlanguage en
+@syncodeindex fn cp
+@syncodeindex vr cp
+@c %**end of header
+
+@set VERSION 0.1.0
+
+@copying
+This manual is for LaTeX Index Pulldown, version @value{VERSION}.
+
+Copyright @copyright{} 2026 Blaine Mooers.
+
+@quotation
+Permission is granted to copy, distribute and/or modify this document
+under the terms of the GNU General Public License, version 3 or any
+later version published by the Free Software Foundation.
+@end quotation
+@end copying
+
+@dircategory Emacs
+@direntry
+* LaTeX Index Pulldown: (latex-index-pulldown).  Table-of-contents menu for LaTeX documents.
+@end direntry
+
+@titlepage
+@title LaTeX Index Pulldown
+@subtitle A table-of-contents menu for LaTeX documents in Emacs
+@subtitle for version @value{VERSION}
+@author Blaine Mooers
+@page
+@vskip 0pt plus 1filll
+@insertcopying
+@end titlepage
+
+@contents
+
+@ifnottex
+@node Top
+@top LaTeX Index Pulldown
+
+LaTeX Index Pulldown adds a table-of-contents menu to the menu bar and
+to the right-click context menu of a LaTeX buffer.  The menu lists the
+parts, chapters, sections, figures and tables of the whole document,
+including the files brought in with @code{\input}, @code{\include}
+and @code{\subfile}.  Choosing an entry jumps to it.
+
+@insertcopying
+@end ifnottex
+
+@menu
+* Overview::                  What the package does.
+* Installation::              Installing with package.el, use-package, straight.el or by hand.
+* Usage::                     Turning on the menu and using it.
+* What the menu lists::       Headings, floats and included files.
+* Customization::             User options.
+* Commands and functions::    Interactive commands and the Lisp interface.
+* Troubleshooting::           Common problems and their fixes.
+* Index::                     Concept and command index.
+@end menu
+
+@node Overview
+@chapter Overview
+@cindex overview
+
+A long LaTeX document is usually split across many files.  A book has
+a file per chapter, and a journal can have a file per day.  Finding a
+section means remembering which file holds it.  This package reads the
+master file, follows every included file, and builds a nested menu
+whose shape matches the table of contents of the typeset document.
+
+Think of the menu as the printed table of contents with every line
+turned into a hyperlink back to the source.
+
+The package works with AUCTeX and with the built-in LaTeX mode.  It
+needs Emacs 28.1 or later, which introduced @code{context-menu-mode}.
+
+@node Installation
+@chapter Installation
+@cindex installation
+
+@menu
+* package.el and MELPA::     Installing from MELPA.
+* use-package::              Installing and configuring with use-package.
+* straight.el::              Installing from the Git repository.
+* Manual installation::      Cloning and adding to the load path.
+* Installing this manual::   Making the manual visible in Info.
+@end menu
+
+@node package.el and MELPA
+@section package.el and MELPA
+@cindex MELPA
+
+Add MELPA to your package archives if it is not there yet.
+
+@lisp
+(require 'package)
+(add-to-list 'package-archives
+             '("melpa" . "https://melpa.org/packages/") t)
+(package-initialize)
+@end lisp
+
+Then run @kbd{M-x package-refresh-contents} and
+@kbd{M-x package-install @key{RET} latex-index-pulldown @key{RET}}.
+Turn the menu on in every TeX buffer with this line.
+
+@lisp
+(add-hook 'TeX-mode-hook #'latex-index-pulldown-mode)
+@end lisp
+
+@node use-package
+@section use-package
+@cindex use-package
+
+@lisp
+(use-package latex-index-pulldown
+  :ensure t
+  :hook (TeX-mode . latex-index-pulldown-mode))
+@end lisp
+
+@node straight.el
+@section straight.el
+@cindex straight.el
+
+@lisp
+(straight-use-package
+ '(latex-index-pulldown
+   :type git :host github
+   :repo "MooersLab/latex-index-pulldown-el"
+   :files ("*.el" "*.texi")))
+(add-hook 'TeX-mode-hook #'latex-index-pulldown-mode)
+@end lisp
+
+With @code{straight-use-package-by-default} set, the use-package form
+of the previous section works with @code{:straight t} in place of
+@code{:ensure t}.
+
+@node Manual installation
+@section Manual installation
+@cindex manual installation
+
+Clone the repository and add its folder to the load path.
+
+@example
+git clone https://github.com/MooersLab/latex-index-pulldown-el.git \
+    ~/.emacs.d/site-lisp/latex-index-pulldown-el
+@end example
+
+@lisp
+(add-to-list 'load-path
+             "~/.emacs.d/site-lisp/latex-index-pulldown-el")
+(require 'latex-index-pulldown)
+(add-hook 'TeX-mode-hook #'latex-index-pulldown-mode)
+@end lisp
+
+@node Installing this manual
+@section Installing this manual
+@cindex Info manual
+
+Installing from MELPA or with straight.el builds and registers the
+manual for you.  After a manual installation, build it with
+@command{make info} and add the folder to @code{Info-directory-list}.
+
+@lisp
+(with-eval-after-load 'info
+  (add-to-list 'Info-directory-list
+               "~/.emacs.d/site-lisp/latex-index-pulldown-el"))
+@end lisp
+
+The manual then appears in @kbd{C-h i} under the Emacs category.
+
+@node Usage
+@chapter Usage
+@cindex usage
+
+@findex latex-index-pulldown-mode
+Turn on @code{latex-index-pulldown-mode} in a LaTeX buffer, either by
+hand with @kbd{M-x latex-index-pulldown-mode} or with the hook shown in
+@ref{Installation}.  Two menus appear.
+
+@itemize @bullet
+@item
+A @samp{TOC} menu in the menu bar.
+
+@item
+A @samp{Table of Contents} submenu at the top of the right-click
+context menu.  The mode turns on @code{context-menu-mode} when it is
+off, unless @code{latex-index-pulldown-enable-context-menu-mode} is
+@code{nil}.
+@end itemize
+
+Each heading that has subheadings becomes a submenu.  The first item
+of a submenu jumps to the heading itself, and the items after the
+separator are its children.  Hover over an item to see the file, the
+line number and the @code{\label}.
+
+@findex latex-index-pulldown-popup
+To open the menu from the keyboard, bind
+@code{latex-index-pulldown-popup} to a key.
+
+@lisp
+(with-eval-after-load 'latex-index-pulldown
+  (define-key latex-index-pulldown-mode-map (kbd "C-c C-o")
+              #'latex-index-pulldown-popup))
+@end lisp
+
+@cindex mark ring
+A jump pushes the old position onto the mark ring, so @kbd{C-x C-@@}
+(@code{pop-global-mark}) returns to where you were.
+
+@cindex parent file
+@cindex master file, moving to
+When the current file is included by another file, two items appear
+at the top of the menu.  @samp{Parent:} jumps to the @code{\include}
+or @code{\input} line in the file that includes the current file.
+@samp{Master:} jumps to the include line in the top file of the
+document, and appears only when the top file is not the parent.  The
+parent is found by searching the @file{.tex} files in the current
+folder and in up to @code{latex-index-pulldown-search-parent-levels}
+folders above it, nearest first, so it works even when
+@code{TeX-master} is not set.
+
+@findex latex-index-pulldown-show-outline
+@kbd{M-x latex-index-pulldown-show-outline} lists the same outline in a
+separate buffer, which is handy for checking what the parser found.
+
+@node What the menu lists
+@chapter What the menu lists
+
+@menu
+* Headings::            Sectioning commands.
+* Figures and tables::  Float captions.
+* Included files::      Following \input and \include.
+* Skipped text::        Comments, listings and the end of the document.
+@end menu
+
+@node Headings
+@section Headings
+@cindex headings
+
+The menu lists @code{\part}, @code{\chapter}, @code{\section},
+@code{\subsection}, @code{\subsubsection}, @code{\paragraph} and
+@code{\subparagraph}, starred or not.  The full title is used, with
+LaTeX markup removed, so @code{\emph@{long@}} reads as @samp{long} and
+@code{$\alpha$} reads as @samp{alpha}.  Titles longer than
+@code{latex-index-pulldown-title-width} are truncated.
+
+@node Figures and tables
+@section Figures and tables
+@cindex figures
+@cindex tables
+
+The captions of @code{figure}, @code{table} and related environments
+are listed.  By default they appear in two places: under the heading
+that holds them, with the prefixes @samp{Fig:} and @samp{Tab:}, and in
+numbered @samp{List of Figures} and @samp{List of Tables} submenus at
+the bottom of the menu.  @code{latex-index-pulldown-float-placement}
+chooses between these.
+
+@node Included files
+@section Included files
+@cindex included files
+@cindex master file
+
+The parser starts from the master file.  Under AUCTeX this is the file
+named by @code{TeX-master}, so the whole document appears even when you
+are editing one chapter.  It follows @code{\input}, @code{\include} and
+@code{\subfile}.  An include path is looked up next to the master file,
+next to the including file, and then in up to
+@code{latex-index-pulldown-search-parent-levels} parent folders.  This
+matches how LaTeX resolves paths against the folder where the document
+is compiled.
+
+@cindex empty template
+An included file that contributes no headings, figures or tables, such
+as an empty template for a journal entry, gets a @samp{File:} item
+under the heading that includes it, so it can still be opened from the
+menu.  Choosing it opens the file and places point after its leading
+comment lines.  See @code{latex-index-pulldown-show-files}.
+
+Unsaved edits are seen, because a file that is open in a buffer is
+read from that buffer.  The result is cached until one of the scanned
+files changes.
+
+@node Skipped text
+@section Skipped text
+@cindex comments
+@cindex verbatim
+
+Commented lines are ignored.  The bodies of @code{verbatim},
+@code{minted}, @code{lstlisting}, @code{comment} and similar
+environments are skipped, so code samples do not add entries.  An
+@code{\end@{document@}} ends the scan only in the master file.
+
+@node Customization
+@chapter Customization
+@cindex customization
+
+Run @kbd{M-x customize-group @key{RET} latex-index-pulldown @key{RET}}
+to see every option.
+
+@vtable @code
+@item latex-index-pulldown-section-levels
+Alist of sectioning commands and their nesting levels.  Remove an entry
+to leave that command out of the menu.
+
+@item latex-index-pulldown-figure-environments
+@itemx latex-index-pulldown-table-environments
+Environments whose captions are listed as figures or tables.
+
+@item latex-index-pulldown-verbatim-environments
+Environments whose bodies are skipped.
+
+@item latex-index-pulldown-include-commands
+Commands whose argument is followed into another file.  The default is
+@code{("input" "include" "subfile")}.
+
+@item latex-index-pulldown-follow-includes
+When @code{nil}, only the current file is scanned.
+
+@item latex-index-pulldown-search-parent-levels
+How many parent folders to search for an included file.  The default
+is 4.
+
+@item latex-index-pulldown-show-parents
+When non-@code{nil} (the default), the menu offers @samp{Parent:} and
+@samp{Master:} items that move up to the files that include the
+current file.
+
+@item latex-index-pulldown-show-files
+Which included files get a @samp{File:} item.  @code{empty} (the
+default) adds one only for files without headings, @code{all} adds one
+for every file, and @code{nil} adds none.
+
+@item latex-index-pulldown-max-depth
+Maximum nesting depth of included files.
+
+@item latex-index-pulldown-float-placement
+@code{inline}, @code{separate}, @code{both} (the default) or
+@code{nil}.
+
+@item latex-index-pulldown-float-prefixes
+Text put before figures, tables and file items.
+
+@item latex-index-pulldown-title-width
+Longest menu label before truncation.  The default is 60.
+
+@item latex-index-pulldown-menu-title
+Title of the menu-bar menu.  The default is @samp{TOC}.
+
+@item latex-index-pulldown-context-menu-title
+Label of the context-menu submenu.
+
+@item latex-index-pulldown-context-menu-position
+@code{top} or @code{bottom} of the context menu.
+
+@item latex-index-pulldown-enable-context-menu-mode
+When non-@code{nil}, turning on the mode also turns on
+@code{context-menu-mode}.
+
+@item latex-index-pulldown-after-jump-hook
+Hook run after a jump.
+@end vtable
+
+@node Commands and functions
+@chapter Commands and functions
+
+@deffn Command latex-index-pulldown-mode
+Minor mode that installs the menu-bar menu and the context menu.
+@end deffn
+
+@deffn Command latex-index-pulldown-popup &optional event
+Pop up the menu at the mouse or at point.
+@end deffn
+
+@deffn Command latex-index-pulldown-show-outline
+Show the parsed outline in the @file{*LaTeX outline*} buffer.
+@end deffn
+
+@deffn Command latex-index-pulldown-clear-cache
+Forget all parsed documents so that the next menu rereads every file.
+@end deffn
+
+@defun latex-index-pulldown-collect &optional file
+Return the flat list of entries of the document whose master is
+@var{file}, or the master of the current buffer.  Each entry is a
+plist with the keys @code{:type}, @code{:level}, @code{:command},
+@code{:starred}, @code{:title}, @code{:label}, @code{:file},
+@code{:pos} and @code{:line}.
+@end defun
+
+@defun latex-index-pulldown-tree entries
+Nest @var{entries} by level.  Each node is a cons of an entry and its
+list of child nodes.
+@end defun
+
+@defun latex-index-pulldown-find-parent file
+Return a cons @code{(@var{parent} . @var{line})} for the file that
+includes @var{file}, where @var{line} is the line of the include
+command, or @code{nil} when no parent is found.
+@end defun
+
+@defun latex-index-pulldown-keymap &optional entries
+Return the menu as a keymap.
+@end defun
+
+@defun latex-index-pulldown-jump entry
+Visit the file of @var{entry} and move point to it.
+@end defun
+
+@node Troubleshooting
+@chapter Troubleshooting
+@cindex troubleshooting
+
+@table @asis
+@item The TOC menu does not appear in a file that holds only @code{\include} lines.
+AUCTeX opens such a file in plain TeX mode, so @code{LaTeX-mode-hook}
+does not run.  Use @code{TeX-mode-hook}, which runs in both modes.
+
+@item No @samp{Parent:} item appears in an included file.
+The parent must be a @file{.tex} file in the current folder or in one
+of the @code{latex-index-pulldown-search-parent-levels} folders above
+it.  Raise that value if the parent lives higher up.
+
+@item Some included files are missing.
+Check that the path in @code{\include} can be found from the master
+folder or a parent folder.  Raise
+@code{latex-index-pulldown-search-parent-levels} if the compile folder
+is further up.
+
+@item The menu shows old titles.
+Run @kbd{M-x latex-index-pulldown-clear-cache}.  The cache normally
+notices changes by itself, but a file created outside Emacs after the
+last scan can be missed.
+
+@item @code{void-function} errors at startup.
+Load the package before calling its functions, for example with
+@code{(require 'latex-index-pulldown)} or a use-package form.
+@end table
+
+@node Index
+@unnumbered Index
+
+@printindex cp
+
+@bye

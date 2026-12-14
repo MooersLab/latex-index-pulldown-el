@@ -1,0 +1,19 @@
+\documentclass{book}
+\usepackage{graphicx}
+\begin{document}
+% \chapter{Commented out chapter}
+\frontmatter
+\chapter*{Preface}
+\mainmatter
+\part{Foundations}
+\include{chapters/ch01}
+\input chapters/ch02
+\section[Short]{A \emph{long} title with \% sign~and \cite{key} cite}
+\label{sec:long}
+\begin{table}[htb]
+  \caption{Results of \textbf{refinement}}
+  \label{tab:refine}
+\end{table}
+\include{chapters/ch01}
+\end{document}
+\chapter{After end of document}
