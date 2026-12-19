@@ -137,7 +137,88 @@ is included, under the heading that precedes the include command."
   "Maximum nesting depth of included files to follow."
   :type 'integer)
 
+(defcustom latex-index-pulldown-show-parents t
+  "When non-nil, the menu offers items that move up to parent files.
+A \"Parent:\" item jumps to the \\include or \\input line, in the
+file that includes the current file.  A \"Master:\" item jumps to the
+top file of the document, when that is not the parent.  The parent
+is found among the .tex files in the folder of the current file and
+in up to `latex-index-pulldown-search-parent-levels' parent folders."
+  :type 'boolean)
+
+(defcustom latex-index-pulldown-float-placement 'both
+  "Where figures and tables appear in the menu.
+`inline' lists each figure and table under the heading that holds
+it.  `separate' gathers them into \"List of Figures\" and \"List of
+Tables\" submenus at the bottom of the menu.  `both' does both, and
+nil leaves them out."
+  :type '(choice (const :tag "Under their headings" inline)
+                 (const :tag "In separate lists" separate)
+                 (const :tag "Both" both)
+                 (const :tag "Leave them out" nil)))
+
+(defcustom latex-index-pulldown-title-width 60
+  "Longest menu label, in characters, before the title is truncated."
+  :type 'integer)
+
+(defcustom latex-index-pulldown-float-prefixes
+  '((figure . "Fig: ") (table . "Tab: ") (file . "File: ")
+    (parent . "Parent: ") (master . "Master: "))
+  "Text put before figures, tables and included files in the menu."
+  :type '(alist :key-type symbol :value-type string))
+
+(defcustom latex-index-pulldown-menu-title "TOC"
+  "Title of the pulldown menu."
+  :type 'string)
+
+(defcustom latex-index-pulldown-after-jump-hook nil
+  "Hook run after `latex-index-pulldown-jump' moves point."
+  :type 'hook)
+
+(defcustom latex-index-pulldown-context-menu-title "Table of Contents"
+  "Label of the submenu added to the right-click context menu."
+  :type 'string)
+
+(defcustom latex-index-pulldown-context-menu-position 'top
+  "Where the table of contents goes in the right-click menu.
+`top' puts it first and `bottom' puts it last."
+  :type '(choice (const top) (const bottom)))
+
+(defcustom latex-index-pulldown-enable-context-menu-mode t
+  "When non-nil, turning on the minor mode also turns on `context-menu-mode'.
+The right-click menu only appears while `context-menu-mode' is on."
+  :type 'boolean)
+
+;;;; Entries
+
+(cl-defun latex-index-pulldown--make-entry
+    (&key type level command starred title label file (pos 1) (line 1))
+  "Return an entry plist built from the keyword arguments.
+TYPE, LEVEL, COMMAND, STARRED, TITLE, LABEL, FILE, POS and LINE fill
+the keys described in the Commentary.  POS and LINE default to 1,
+the start of FILE."
+  (list :type type
+        :level level
+        :command command
+        :starred starred
+        :title title
+        :label label
+        :file file
+        :pos pos
+        :line line))
+
+(defun latex-index-pulldown--float-p (entry)
+  "Return non-nil when ENTRY is a figure or a table."
+  (memq (plist-get entry :type) '(figure table)))
+
 ;;;; Small helpers
+
+(defconst latex-index-pulldown--label-regexp "\\\\label[ \t]*{\\([^}]*\\)}"
+  "Regexp for \\label{...}; group 1 is the label.")
+
+(defun latex-index-pulldown--end-regexp (env)
+  "Return a regexp that matches \\end{ENV}."
+  (concat "\\\\end[ \t]*{" (regexp-quote env) "}"))
 
 (defun latex-index-pulldown--in-comment-p (&optional pos)
   "Return non-nil when POS (default point) follows an unescaped %.
@@ -176,6 +257,8 @@ escaped with a backslash are skipped."
             ;; A comment runs to the end of the line.
             (end-of-line)
             (backward-char 1))
+           ;; Inside [...], count braces so that a ] within {...}
+           ;; does not close the group.
            ((and (eq c ?{) (not (eq open ?{))) (cl-incf brace))
            ((and (eq c ?}) (not (eq close ?})) (> brace 0)) (cl-decf brace))
            ((and (eq c open) (= brace 0)) (cl-incf depth))
@@ -196,6 +279,13 @@ escaped with a backslash are skipped."
     (forward-char 1)
     (skip-chars-forward " \t")))
 
+(defconst latex-index-pulldown--greek-letters
+  '("alpha" "beta" "gamma" "delta" "epsilon" "zeta" "eta" "theta"
+    "iota" "kappa" "lambda" "mu" "nu" "xi" "pi" "rho" "sigma" "tau"
+    "upsilon" "phi" "chi" "psi" "omega" "Gamma" "Delta" "Theta"
+    "Lambda" "Xi" "Pi" "Sigma" "Upsilon" "Phi" "Psi" "Omega")
+  "Greek letter commands whose names are kept in menu titles.")
+
 (defun latex-index-pulldown--clean-title (text)
   "Return TEXT with LaTeX markup reduced to plain words for a menu."
   (when text
@@ -214,13 +304,7 @@ escaped with a backslash are skipped."
       ;; Greek letters keep their names, so $\alpha$ reads as alpha.
       (setq s (replace-regexp-in-string
                (concat "\\\\\\("
-                       (regexp-opt '("alpha" "beta" "gamma" "delta" "epsilon"
-                                     "zeta" "eta" "theta" "iota" "kappa"
-                                     "lambda" "mu" "nu" "xi" "pi" "rho"
-                                     "sigma" "tau" "upsilon" "phi" "chi"
-                                     "psi" "omega" "Gamma" "Delta" "Theta"
-                                     "Lambda" "Xi" "Pi" "Sigma" "Upsilon"
-                                     "Phi" "Psi" "Omega"))
+                       (regexp-opt latex-index-pulldown--greek-letters)
                        "\\)\\([^a-zA-Z]\\|\\'\\)")
                "\\1\\2" s))
       ;; Remaining commands, such as \emph or \textbf, lose the name only.
@@ -235,14 +319,13 @@ escaped with a backslash are skipped."
 (defun latex-index-pulldown--master-file ()
   "Return the absolute name of the master file of the current buffer.
 Use AUCTeX's `TeX-master-file' when it is available, otherwise the
-file visited by the current buffer."
+file visited by the current buffer.  Return nil when there is neither."
   (let ((master (and (fboundp 'TeX-master-file)
                      (ignore-errors (TeX-master-file t)))))
     (cond
      ((and master (file-exists-p (expand-file-name master)))
       (expand-file-name master))
-     (buffer-file-name (expand-file-name buffer-file-name))
-     (t nil))))
+     (buffer-file-name (expand-file-name buffer-file-name)))))
 
 (defun latex-index-pulldown--search-dirs (dirs)
   "Return DIRS followed by their parent directories.
@@ -290,8 +373,19 @@ are seen."
 
 ;;;; The scanner
 
+(cl-defstruct (latex-index-pulldown--scan
+               (:constructor latex-index-pulldown--make-scan)
+               (:copier nil))
+  "State shared by one scan of a document and its included files."
+  (entries nil :documentation "Entries found so far, newest first.")
+  (level 0 :documentation "Level of the most recent heading.")
+  (visited (make-hash-table :test #'equal)
+           :documentation "Files already scanned, as hash keys."))
+
 (defun latex-index-pulldown--build-regexp ()
-  "Return the regexp for every command the scanner handles."
+  "Return the regexp for every command the scanner handles.
+The numbered groups tell `latex-index-pulldown--scan-file' which
+kind of command matched."
   (concat
    "\\\\\\(?:"
    ;; 1: sectioning command name, 2: optional star
@@ -317,20 +411,6 @@ are seen."
    "\\)}"
    "\\)"))
 
-(defun latex-index-pulldown--file-entry (file command level)
-  "Return an entry that opens the included FILE.
-COMMAND is the include command, such as \"input\", and LEVEL is the
-nesting level to record."
-  (list :type 'file
-        :level level
-        :command command
-        :starred nil
-        :title (file-name-nondirectory file)
-        :label nil
-        :file file
-        :pos 1
-        :line 1))
-
 (defun latex-index-pulldown--scan-heading (name starred file start level)
   "Parse the heading with command NAME at position START in FILE.
 STARRED and LEVEL describe the command.  Point is just past the
@@ -341,29 +421,30 @@ command name and its star.  Return an entry plist."
     (let* ((long (latex-index-pulldown--read-group ?{ ?}))
            (label (save-excursion
                     (latex-index-pulldown--skip-blanks)
-                    (when (looking-at "\\\\label[ \t]*{\\([^}]*\\)}")
+                    (when (looking-at latex-index-pulldown--label-regexp)
                       (match-string-no-properties 1)))))
-      (list :type 'section
-            :level level
-            :command name
-            :starred starred
-            :title (latex-index-pulldown--clean-title (or long short ""))
-            :label label
-            :file file
-            :pos start
-            :line (line-number-at-pos start)))))
+      (latex-index-pulldown--make-entry
+       :type 'section
+       :level level
+       :command name
+       :starred starred
+       :title (latex-index-pulldown--clean-title (or long short ""))
+       :label label
+       :file file
+       :pos start
+       :line (line-number-at-pos start)))))
 
 (defun latex-index-pulldown--scan-float (env file start level)
   "Parse the float environment ENV that begins at START in FILE.
 LEVEL is the nesting level to record.  Point is after \\begin{ENV}.
 Return an entry plist, and leave point after the caption, or after
 the environment when it has no caption."
-  (let* ((end-re (concat "\\\\end[ \t]*{" (regexp-quote env) "}"))
-         (limit (save-excursion
-                  (if (re-search-forward end-re nil t)
-                      (match-beginning 0)
-                    (point-max))))
-         caption label)
+  (let ((limit (save-excursion
+                 (if (re-search-forward
+                      (latex-index-pulldown--end-regexp env) nil t)
+                     (match-beginning 0)
+                   (point-max))))
+        caption label)
     (save-excursion
       (while (and (not caption)
                   (re-search-forward "\\\\caption\\*?[ \t]*" limit t))
@@ -375,115 +456,140 @@ the environment when it has no caption."
                               ""))))))
     (save-excursion
       (while (and (not label)
-                  (re-search-forward "\\\\label[ \t]*{\\([^}]*\\)}" limit t))
+                  (re-search-forward latex-index-pulldown--label-regexp
+                                     limit t))
         (unless (latex-index-pulldown--in-comment-p (match-beginning 0))
           (setq label (match-string-no-properties 1)))))
     (goto-char limit)
-    (list :type (if (member env latex-index-pulldown-table-environments)
-                    'table
-                  'figure)
-          :level level
-          :command env
-          :starred nil
-          :title (latex-index-pulldown--clean-title (or caption ""))
-          :label label
-          :file file
-          :pos start
-          :line (line-number-at-pos start))))
+    (latex-index-pulldown--make-entry
+     :type (if (member env latex-index-pulldown-table-environments)
+               'table
+             'figure)
+     :level level
+     :command env
+     :title (latex-index-pulldown--clean-title (or caption ""))
+     :label label
+     :file file
+     :pos start
+     :line (line-number-at-pos start))))
 
-(defun latex-index-pulldown--scan-file (file root-dir state depth)
-  "Scan FILE for entries and push them onto the list in STATE.
+(defun latex-index-pulldown--read-include-argument ()
+  "Read the file argument of an include command at point.
+Accept both \\input{name} and the TeX form \\input name.  Return the
+argument and leave point after it, or return nil."
+  (skip-chars-forward " \t")
+  (if (eq (char-after) ?{)
+      (latex-index-pulldown--read-group ?{ ?})
+    (when (looking-at "[^ \t\n%{}]+")
+      (goto-char (match-end 0))
+      (match-string-no-properties 0))))
+
+(defun latex-index-pulldown--scan-include (command arg file root-dir scan depth)
+  "Scan the file named by ARG, included from FILE with COMMAND.
+ROOT-DIR, SCAN and DEPTH are as in `latex-index-pulldown--scan-file'.
+Add a `file' entry as `latex-index-pulldown-show-files' asks.  Return
+non-nil when the included file reached \\end{document}."
+  (when (and latex-index-pulldown-follow-includes
+             (< depth latex-index-pulldown-max-depth))
+    (let ((child (latex-index-pulldown--resolve-file
+                  arg (latex-index-pulldown--search-dirs
+                       (list root-dir (file-name-directory file))))))
+      (when (and child
+                 (not (gethash child (latex-index-pulldown--scan-visited scan))))
+        (let ((file-entry (latex-index-pulldown--make-entry
+                           :type 'file
+                           :level (1+ (latex-index-pulldown--scan-level scan))
+                           :command command
+                           :title (file-name-nondirectory child)
+                           :file child))
+              (before (latex-index-pulldown--scan-entries scan))
+              stop)
+          (when (eq latex-index-pulldown-show-files 'all)
+            (push file-entry (latex-index-pulldown--scan-entries scan)))
+          (setq stop (latex-index-pulldown--scan-file
+                      child root-dir scan (1+ depth)))
+          ;; A file that added nothing, such as an empty template,
+          ;; still gets an item that opens it.
+          (when (and (eq latex-index-pulldown-show-files 'empty)
+                     (eq (latex-index-pulldown--scan-entries scan) before))
+            (push file-entry (latex-index-pulldown--scan-entries scan)))
+          stop)))))
+
+(defun latex-index-pulldown--scan-file (file root-dir scan depth)
+  "Scan FILE for entries and push them onto the entries of SCAN.
 ROOT-DIR is the directory of the master file, against which included
-file names are resolved.  STATE is a cons cell whose car holds the
-entries in reverse order and whose cdr holds the level of the last
-heading.  DEPTH counts the include nesting.  Return non-nil when
-\\end{document} was reached, so that the caller stops scanning."
+file names are resolved.  SCAN is a `latex-index-pulldown--scan'
+record shared by the whole document.  DEPTH counts the include
+nesting.  Return non-nil when \\end{document} was reached, so that the
+caller stops scanning."
   (let ((regexp (latex-index-pulldown--build-regexp))
-        (visited (plist-get (cdr state) :visited))
-        (stop nil)
-        (inc-cmd nil))
-    (puthash file t visited)
+        (stop nil))
+    (puthash file t (latex-index-pulldown--scan-visited scan))
     (latex-index-pulldown--with-file-text file
-                                          (let ((case-fold-search nil))
-                                            (while (and (not stop) (re-search-forward regexp nil t))
-                                              (let ((start (match-beginning 0)))
-                                                (unless (latex-index-pulldown--in-comment-p start)
-                                                  (cond
-                                                   ;; Sectioning command.
-                                                   ((match-beginning 1)
-                                                    (let* ((name (match-string-no-properties 1))
-                                                           (starred (string= (match-string-no-properties 2) "*"))
-                                                           (level (cdr (assoc name latex-index-pulldown-section-levels))))
-                                                      (goto-char (match-end 2))
-                                                      (push (latex-index-pulldown--scan-heading
-                                                             name starred file start level)
-                                                            (car state))
-                                                      (plist-put (cdr state) :level level)))
-                                                   ;; Figure or table environment.
-                                                   ((match-beginning 3)
-                                                    (let ((env (match-string-no-properties 3)))
-                                                      (goto-char (match-end 0))
-                                                      (push (latex-index-pulldown--scan-float
-                                                             env file start
-                                                             (1+ (plist-get (cdr state) :level)))
-                                                            (car state))))
-                                                   ;; \input, \include or \subfile.
-                                                   ((match-beginning 4)
-                                                    (setq inc-cmd (match-string-no-properties 4))
-                                                    (goto-char (1- (match-end 0)))
-                                                    (skip-chars-forward " \t")
-                                                    (let ((arg (if (eq (char-after) ?{)
-                                                                   (latex-index-pulldown--read-group ?{ ?})
-                                                                 (and (looking-at "[^ \t\n%{}]+")
-                                                                      (prog1 (match-string-no-properties 0)
-                                                                        (goto-char (match-end 0)))))))
-                                                      (when (and arg
-                                                                 latex-index-pulldown-follow-includes
-                                                                 (< depth latex-index-pulldown-max-depth))
-                                                        (let ((child (latex-index-pulldown--resolve-file
-                                                                      arg (latex-index-pulldown--search-dirs
-                                                                           (list root-dir
-                                                                                 (file-name-directory file))))))
-                                                          (when (and child (not (gethash child visited)))
-                                                            (let ((file-entry
-                                                                   (latex-index-pulldown--file-entry
-                                                                    child inc-cmd
-                                                                    (1+ (plist-get (cdr state) :level))))
-                                                                  (before (car state)))
-                                                              (when (eq latex-index-pulldown-show-files 'all)
-                                                                (push file-entry (car state)))
-                                                              (setq stop (latex-index-pulldown--scan-file
-                                                                          child root-dir state (1+ depth)))
-                                                              ;; A file that added nothing, such as an empty
-                                                              ;; template, still gets an item that opens it.
-                                                              (when (and (eq latex-index-pulldown-show-files
-                                                                             'empty)
-                                                                         (eq (car state) before))
-                                                                (push file-entry (car state)))))))))
-                                                   ;; \end{document}
-                                                   ;; Only the master file ends the document.  A chapter
-                                                   ;; file may mention \end{document}, for example in a
-                                                   ;; listing, and must not hide the files after it.
-                                                   ((match-beginning 5)
-                                                    (when (= depth 0)
-                                                      (setq stop t)))
-                                                   ;; Skip the body of verbatim and listing environments.
-                                                   ((match-beginning 6)
-                                                    (let ((end-re (concat "\\\\end[ \t]*{"
-                                                                          (regexp-quote
-                                                                           (match-string-no-properties 6))
-                                                                          "}")))
-                                                      (unless (re-search-forward end-re nil t)
-                                                        (goto-char (point-max)))))))))))
+      (let ((case-fold-search nil))
+        (while (and (not stop) (re-search-forward regexp nil t))
+          (let ((start (match-beginning 0)))
+            (unless (latex-index-pulldown--in-comment-p start)
+              (cond
+               ;; Sectioning command.
+               ((match-beginning 1)
+                (let* ((name (match-string-no-properties 1))
+                       (starred (string= (match-string-no-properties 2) "*"))
+                       (level (cdr (assoc name
+                                          latex-index-pulldown-section-levels))))
+                  (goto-char (match-end 2))
+                  (push (latex-index-pulldown--scan-heading
+                         name starred file start level)
+                        (latex-index-pulldown--scan-entries scan))
+                  (setf (latex-index-pulldown--scan-level scan) level)))
+               ;; Figure or table environment.
+               ((match-beginning 3)
+                (let ((env (match-string-no-properties 3)))
+                  (goto-char (match-end 0))
+                  (push (latex-index-pulldown--scan-float
+                         env file start
+                         (1+ (latex-index-pulldown--scan-level scan)))
+                        (latex-index-pulldown--scan-entries scan))))
+               ;; \input, \include or \subfile.
+               ((match-beginning 4)
+                (let ((command (match-string-no-properties 4)))
+                  ;; Back up so that an opening brace is read as the
+                  ;; start of the argument.
+                  (goto-char (1- (match-end 0)))
+                  (let ((arg (latex-index-pulldown--read-include-argument)))
+                    (when arg
+                      (setq stop (latex-index-pulldown--scan-include
+                                  command arg file root-dir scan depth))))))
+               ;; \end{document}.  Only the master file ends the
+               ;; document.  A chapter file may mention \end{document},
+               ;; for example in a listing, and must not hide the files
+               ;; after it.
+               ((match-beginning 5)
+                (when (= depth 0)
+                  (setq stop t)))
+               ;; Skip the body of verbatim and listing environments.
+               ((match-beginning 6)
+                (unless (re-search-forward
+                         (latex-index-pulldown--end-regexp
+                          (match-string-no-properties 6))
+                         nil t)
+                  (goto-char (point-max))))))))))
     stop))
 
-;;;; Cache
+;;;; Collecting and caching the outline
 
 (defvar latex-index-pulldown--cache (make-hash-table :test #'equal)
   "Parsed documents keyed by master file.
 Each value is a list (SETTINGS STAMPS ENTRIES).  SETTINGS records the
 options that affect parsing, and STAMPS pairs each scanned file with
 its modification stamp.")
+
+(defvar latex-index-pulldown--parent-cache (make-hash-table :test #'equal)
+  "Parent lookups keyed by file name.
+Each value is a cons of the lookup time and the result.")
+
+(defconst latex-index-pulldown--parent-cache-seconds 30
+  "How long a parent lookup is reused before folders are searched again.")
 
 (defun latex-index-pulldown--settings ()
   "Return the option values that affect the scanner results."
@@ -504,12 +610,20 @@ its modification stamp.")
         (list buf (buffer-chars-modified-tick buf))
       (file-attribute-modification-time (file-attributes file)))))
 
+(defun latex-index-pulldown--cache-valid-p (cached)
+  "Return non-nil when the CACHED value still matches the files."
+  (and cached
+       (equal (nth 0 cached) (latex-index-pulldown--settings))
+       (cl-every (lambda (pair)
+                   (equal (cdr pair)
+                          (latex-index-pulldown--stamp (car pair))))
+                 (nth 1 cached))))
+
 (defun latex-index-pulldown-clear-cache ()
   "Forget every parsed document, so that the next menu rereads files."
   (interactive)
   (clrhash latex-index-pulldown--cache)
-  (when (boundp 'latex-index-pulldown--parent-cache)
-    (clrhash latex-index-pulldown--parent-cache)))
+  (clrhash latex-index-pulldown--parent-cache))
 
 ;;;###autoload
 (defun latex-index-pulldown-collect (&optional file)
@@ -524,22 +638,16 @@ not modify it."
     (unless root
       (user-error "This buffer is not visiting a file"))
     (let ((cached (gethash root latex-index-pulldown--cache)))
-      (if (and cached
-               (equal (nth 0 cached) (latex-index-pulldown--settings))
-               (cl-every (lambda (pair)
-                           (equal (cdr pair)
-                                  (latex-index-pulldown--stamp (car pair))))
-                         (nth 1 cached)))
+      (if (latex-index-pulldown--cache-valid-p cached)
           (nth 2 cached)
-        (let* ((visited (make-hash-table :test #'equal))
-               (state (cons nil (list :level 0 :visited visited)))
-               stamps entries)
+        (let ((scan (latex-index-pulldown--make-scan))
+              stamps entries)
           (latex-index-pulldown--scan-file
-           root (file-name-directory root) state 0)
-          (setq entries (nreverse (car state)))
+           root (file-name-directory root) scan 0)
+          (setq entries (nreverse (latex-index-pulldown--scan-entries scan)))
           (maphash (lambda (f _)
                      (push (cons f (latex-index-pulldown--stamp f)) stamps))
-                   visited)
+                   (latex-index-pulldown--scan-visited scan))
           (puthash root (list (latex-index-pulldown--settings) stamps entries)
                    latex-index-pulldown--cache)
           entries)))))
@@ -550,9 +658,8 @@ Return a list of nodes.  Each node is a cons whose car is an entry
 and whose cdr is the list of child nodes.  A heading collects every
 later entry with a deeper level until an entry of the same or a
 shallower level appears."
-  (let ((root (list (list :level -1)))
-        (stack nil))
-    (push root stack)
+  (let* ((root (list (list :level -1)))
+         (stack (list root)))
     (dolist (entry entries)
       (let ((node (list entry)))
         (while (>= (plist-get (car (car stack)) :level)
@@ -564,22 +671,6 @@ shallower level appears."
     (cdr root)))
 
 ;;;; Parent files
-
-(defcustom latex-index-pulldown-show-parents t
-  "When non-nil, the menu offers items that move up to parent files.
-A \"Parent:\" item jumps to the \\include or \\input line, in the
-file that includes the current file.  A \"Master:\" item jumps to the
-top file of the document, when that is not the parent.  The parent
-is found among the .tex files in the folder of the current file and
-in up to `latex-index-pulldown-search-parent-levels' parent folders."
-  :type 'boolean)
-
-(defvar latex-index-pulldown--parent-cache (make-hash-table :test #'equal)
-  "Parent lookups keyed by file name.
-Each value is a cons of the lookup time and the result.")
-
-(defconst latex-index-pulldown--parent-cache-seconds 30
-  "How long a parent lookup is reused before folders are searched again.")
 
 (defun latex-index-pulldown--includes-of (file)
   "Return the files that FILE includes, as (CHILD . LINE) pairs.
@@ -659,49 +750,94 @@ cached for `latex-index-pulldown--parent-cache-seconds' seconds."
 The Parent entry points at the include line in the nearest parent.
 The Master entry points at the include line in the top file, and is
 left out when the top file is the parent."
-  (let* ((chain (latex-index-pulldown--ancestors file))
-         (make (lambda (type pair)
-                 (list :type type :level 0 :command "include"
-                       :starred nil :label nil
-                       :title (file-name-nondirectory (car pair))
-                       :file (car pair) :pos 1 :line (cdr pair))))
-         (entries nil))
-    (when chain
-      (push (funcall make 'parent (car chain)) entries)
-      (when (cdr chain)
-        (push (funcall make 'master (car (last chain))) entries)))
-    (nreverse entries)))
+  (let ((chain (latex-index-pulldown--ancestors file)))
+    (cl-flet ((make (type pair)
+                (latex-index-pulldown--make-entry
+                 :type type :level 0 :command "include"
+                 :title (file-name-nondirectory (car pair))
+                 :file (car pair) :line (cdr pair))))
+      (cond
+       ((null chain) nil)
+       ((null (cdr chain)) (list (make 'parent (car chain))))
+       (t (list (make 'parent (car chain))
+                (make 'master (car (last chain)))))))))
+
+;;;; Jumping to an entry
+
+(defun latex-index-pulldown--entry-regexp (entry)
+  "Return a regexp that matches the start of ENTRY in the source."
+  (let ((cmd (regexp-quote (plist-get entry :command))))
+    (if (eq (plist-get entry :type) 'section)
+        (concat "\\\\" cmd "\\*?[ \t]*[[{]")
+      (concat "\\\\begin[ \t]*{" cmd "}"))))
+
+(defun latex-index-pulldown--skip-to-body ()
+  "Move point past leading comment and blank lines of the buffer.
+When the file holds nothing else, leave point at its end, ready for
+typing."
+  (while (and (not (eobp)) (looking-at "[ \t]*\\(%.*\\)?$"))
+    (forward-line 1)))
+
+(defconst latex-index-pulldown--relocate-window 200
+  "How many lines around the recorded line to search for a moved entry.")
+
+(defun latex-index-pulldown--relocate (entry)
+  "Move point to the command of ENTRY near the current line.
+The text may have moved since the menu was built.  When the recorded
+line no longer starts the command, use the nearest occurrence of the
+command within `latex-index-pulldown--relocate-window' lines."
+  (let ((re (latex-index-pulldown--entry-regexp entry)))
+    (unless (save-excursion (skip-chars-forward " \t") (looking-at re))
+      (let* ((here (point))
+             (window latex-index-pulldown--relocate-window)
+             (lo (save-excursion (forward-line (- window)) (point)))
+             (hi (save-excursion (forward-line window) (point)))
+             (before (save-excursion
+                       (and (re-search-backward re lo t) (point))))
+             (after (save-excursion
+                      (and (re-search-forward re hi t) (match-beginning 0)))))
+        (cond
+         ((and before after)
+          (goto-char (if (< (- here before) (- after here)) before after)))
+         ((or before after) (goto-char (or before after)))))))
+  (skip-chars-forward " \t"))
+
+(defun latex-index-pulldown-jump (entry)
+  "Visit the file of ENTRY and move point to its command.
+Push the old position onto the mark ring, so that \\[pop-to-mark-command]
+or \\[pop-global-mark] returns to it."
+  (let ((file (plist-get entry :file)))
+    (unless (file-exists-p file)
+      (user-error "File %s no longer exists" file))
+    (push-mark nil t)
+    (let ((buf (find-file-noselect file)))
+      (unless (eq buf (current-buffer))
+        (switch-to-buffer buf)))
+    (widen)
+    (goto-char (point-min))
+    (forward-line (1- (plist-get entry :line)))
+    (pcase (plist-get entry :type)
+      ('file (latex-index-pulldown--skip-to-body))
+      ((or 'parent 'master) (skip-chars-forward " \t"))
+      (_ (latex-index-pulldown--relocate entry)))
+    ;; Open any folded text around the target.
+    (when (fboundp 'reveal-post-command)
+      (ignore-errors (reveal-post-command)))
+    (when (and (bound-and-true-p outline-minor-mode)
+               (fboundp 'outline-show-entry))
+      (save-excursion (ignore-errors (outline-show-entry))))
+    (recenter (min 3 (/ (window-body-height) 4)))
+    (run-hooks 'latex-index-pulldown-after-jump-hook)))
 
 ;;;; The menu
 
-(defcustom latex-index-pulldown-float-placement 'both
-  "Where figures and tables appear in the menu.
-`inline' lists each figure and table under the heading that holds
-it.  `separate' gathers them into \"List of Figures\" and \"List of
-Tables\" submenus at the bottom of the menu.  `both' does both, and
-nil leaves them out."
-  :type '(choice (const :tag "Under their headings" inline)
-                 (const :tag "In separate lists" separate)
-                 (const :tag "Both" both)
-                 (const :tag "Leave them out" nil)))
+(defun latex-index-pulldown--floats-inline-p ()
+  "Return non-nil when figures and tables go under their headings."
+  (memq latex-index-pulldown-float-placement '(inline both)))
 
-(defcustom latex-index-pulldown-title-width 60
-  "Longest menu label, in characters, before the title is truncated."
-  :type 'integer)
-
-(defcustom latex-index-pulldown-float-prefixes
-  '((figure . "Fig: ") (table . "Tab: ") (file . "File: ")
-    (parent . "Parent: ") (master . "Master: "))
-  "Text put before figures, tables and included files in the menu."
-  :type '(alist :key-type symbol :value-type string))
-
-(defcustom latex-index-pulldown-menu-title "TOC"
-  "Title of the pulldown menu."
-  :type 'string)
-
-(defcustom latex-index-pulldown-after-jump-hook nil
-  "Hook run after `latex-index-pulldown-jump' moves point."
-  :type 'hook)
+(defun latex-index-pulldown--floats-separate-p ()
+  "Return non-nil when figures and tables get lists of their own."
+  (memq latex-index-pulldown-float-placement '(separate both)))
 
 (defun latex-index-pulldown--label (entry &optional with-prefix)
   "Return the menu label for ENTRY.
@@ -729,119 +865,64 @@ When WITH-PREFIX is non-nil, figures and tables get the prefix from
                 (format "  (%s)" (plist-get entry :label))
               ""))))
 
-(defun latex-index-pulldown--entry-regexp (entry)
-  "Return a regexp that matches the start of ENTRY in the source."
-  (let ((cmd (regexp-quote (plist-get entry :command))))
-    (if (eq (plist-get entry :type) 'section)
-        (concat "\\\\" cmd "\\*?[ \t]*[[{]")
-      (concat "\\\\begin[ \t]*{" cmd "}"))))
-
-(defun latex-index-pulldown-jump (entry)
-  "Visit the file of ENTRY and move point to its command.
-Push the old position onto the mark ring, so that \\[pop-to-mark-command]
-or \\[pop-global-mark] returns to it."
-  (let ((file (plist-get entry :file)))
-    (unless (file-exists-p file)
-      (user-error "File %s no longer exists" file))
-    (push-mark nil t)
-    (let ((buf (find-file-noselect file)))
-      (unless (eq buf (current-buffer))
-        (switch-to-buffer buf)))
-    (widen)
-    (goto-char (point-min))
-    (forward-line (1- (plist-get entry :line)))
-    (pcase (plist-get entry :type)
-      ('file (latex-index-pulldown--skip-to-body))
-      ((or 'parent 'master) (skip-chars-forward " \t"))
-      (_ (latex-index-pulldown--relocate entry)))
-    (when (fboundp 'reveal-post-command)
-      (ignore-errors (reveal-post-command)))
-    (when (and (bound-and-true-p outline-minor-mode)
-               (fboundp 'outline-show-entry))
-      (save-excursion (ignore-errors (outline-show-entry))))
-    (recenter (min 3 (/ (window-body-height) 4)))
-    (run-hooks 'latex-index-pulldown-after-jump-hook)))
-
-(defun latex-index-pulldown--skip-to-body ()
-  "Move point past leading comment and blank lines of the buffer.
-When the file holds nothing else, leave point at its end, ready for
-typing."
-  (while (and (not (eobp)) (looking-at "[ \t]*\\(%.*\\)?$"))
-    (forward-line 1)))
-
-(defun latex-index-pulldown--relocate (entry)
-  "Move point to the command of ENTRY near the current line."
-  ;; The text may have moved since the menu was built.  When the
-  ;; recorded line no longer starts the command, use the nearest
-  ;; occurrence of the command within a window of lines.
-  (let ((re (latex-index-pulldown--entry-regexp entry)))
-    (unless (save-excursion (skip-chars-forward " \t") (looking-at re))
-      (let* ((here (point))
-             (window 200)
-             (lo (save-excursion (forward-line (- window)) (point)))
-             (hi (save-excursion (forward-line window) (point)))
-             (before (save-excursion
-                       (and (re-search-backward re lo t) (point))))
-             (after (save-excursion
-                      (and (re-search-forward re hi t) (match-beginning 0)))))
-        (cond
-         ((and before after)
-          (goto-char (if (< (- here before) (- after here)) before after)))
-         ((or before after) (goto-char (or before after)))))))
-  (skip-chars-forward " \t"))
-
 (defun latex-index-pulldown--command (entry)
   "Return an interactive command that jumps to ENTRY."
   (lambda ()
     (interactive)
     (latex-index-pulldown-jump entry)))
 
+;; Every menu item needs its own event symbol.  COUNTER, a one-element
+;; list, is shared by one whole menu so that the symbols never repeat.
+
+(defun latex-index-pulldown--next-event (counter &optional kind)
+  "Return a fresh event vector for a menu item, advancing COUNTER.
+KIND, such as \"sep\", goes into the event name."
+  (vector (intern (format "latex-index-pulldown-%s%d"
+                          (if kind (concat kind "-") "")
+                          (cl-incf (car counter))))))
+
 (defun latex-index-pulldown--add-item (map counter entry &optional with-prefix)
   "Append a menu item for ENTRY to the keymap MAP.
-COUNTER is a one-element list that makes event names unique.
-WITH-PREFIX is passed to `latex-index-pulldown--label'."
-  (define-key-after map
-    (vector (intern (format "latex-index-pulldown-%d" (cl-incf (car counter)))))
+COUNTER makes event names unique.  WITH-PREFIX is passed to
+`latex-index-pulldown--label'."
+  (define-key-after map (latex-index-pulldown--next-event counter)
     (list 'menu-item (latex-index-pulldown--label entry with-prefix)
           (latex-index-pulldown--command entry)
           :help (latex-index-pulldown--help entry))))
 
 (defun latex-index-pulldown--add-separator (map counter)
   "Append a separator line to the keymap MAP, using COUNTER."
-  (define-key-after map
-    (vector (intern (format "latex-index-pulldown-sep-%d"
-                            (cl-incf (car counter)))))
+  (define-key-after map (latex-index-pulldown--next-event counter "sep")
     '(menu-item "--")))
 
 (defun latex-index-pulldown--fill (map nodes counter)
   "Append menu items for the tree NODES to the keymap MAP.
-COUNTER is a one-element list that makes event names unique."
-  (dolist (node nodes)
-    (let* ((entry (car node))
-           (children (if (memq latex-index-pulldown-float-placement
-                               '(inline both))
-                         (cdr node)
-                       (cl-remove-if
-                        (lambda (n) (memq (plist-get (car n) :type)
-                                          '(figure table)))
-                        (cdr node)))))
-      (cond
-       ((and (memq (plist-get entry :type) '(figure table))
-             (not (memq latex-index-pulldown-float-placement '(inline both)))))
-       ((null children)
-        (latex-index-pulldown--add-item map counter entry t))
-       (t
-        ;; A heading with children becomes a submenu.  Its first item
-        ;; jumps to the heading itself.
-        (let ((sub (make-sparse-keymap (plist-get entry :title))))
-          (latex-index-pulldown--add-item sub counter entry)
-          (latex-index-pulldown--add-separator sub counter)
-          (latex-index-pulldown--fill sub children counter)
-          (define-key-after map
-            (vector (intern (format "latex-index-pulldown-%d"
-                                    (cl-incf (car counter)))))
-            (list 'menu-item (latex-index-pulldown--label entry) sub
-                  :help (latex-index-pulldown--help entry)))))))))
+COUNTER makes event names unique."
+  (let ((inline (latex-index-pulldown--floats-inline-p)))
+    (dolist (node nodes)
+      (let ((entry (car node))
+            (children (if inline
+                          (cdr node)
+                        (cl-remove-if (lambda (child)
+                                        (latex-index-pulldown--float-p
+                                         (car child)))
+                                      (cdr node)))))
+        (cond
+         ((and (not inline) (latex-index-pulldown--float-p entry))
+          ;; Floats are listed elsewhere or not at all.
+          nil)
+         ((null children)
+          (latex-index-pulldown--add-item map counter entry t))
+         (t
+          ;; A heading with children becomes a submenu.  Its first item
+          ;; jumps to the heading itself.
+          (let ((sub (make-sparse-keymap (plist-get entry :title))))
+            (latex-index-pulldown--add-item sub counter entry)
+            (latex-index-pulldown--add-separator sub counter)
+            (latex-index-pulldown--fill sub children counter)
+            (define-key-after map (latex-index-pulldown--next-event counter)
+              (list 'menu-item (latex-index-pulldown--label entry) sub
+                    :help (latex-index-pulldown--help entry))))))))))
 
 (defun latex-index-pulldown--add-float-list (map counter entries type title)
   "Append a submenu named TITLE to MAP listing ENTRIES of TYPE.
@@ -857,34 +938,31 @@ COUNTER makes event names unique.  Do nothing when there are none."
            sub counter
            (plist-put (copy-sequence e) :title
                       (format "%d. %s" n (plist-get e :title)))))
-        (define-key-after map
-          (vector (intern (format "latex-index-pulldown-%d"
-                                  (cl-incf (car counter)))))
+        (define-key-after map (latex-index-pulldown--next-event counter)
           (list 'menu-item title sub))))))
 
 (defun latex-index-pulldown-keymap (&optional entries)
   "Return the table-of-contents menu as a keymap.
 ENTRIES defaults to the result of `latex-index-pulldown-collect' for
 the current buffer."
-  (let* ((entries (or entries (latex-index-pulldown-collect)))
-         (map (make-sparse-keymap latex-index-pulldown-menu-title))
-         (counter (list 0))
-         (parents (and latex-index-pulldown-show-parents
-                       buffer-file-name
-                       (latex-index-pulldown--parent-entries
-                        buffer-file-name))))
+  (let ((entries (or entries (latex-index-pulldown-collect)))
+        (map (make-sparse-keymap latex-index-pulldown-menu-title))
+        (counter (list 0))
+        (parents (and latex-index-pulldown-show-parents
+                      buffer-file-name
+                      (latex-index-pulldown--parent-entries
+                       buffer-file-name))))
     (when parents
       (dolist (p parents)
         (latex-index-pulldown--add-item map counter p t))
       (latex-index-pulldown--add-separator map counter))
     (if (null entries)
         (define-key-after map [latex-index-pulldown-empty]
-                    '(menu-item "No headings found" ignore :enable nil))
+          '(menu-item "No headings found" ignore :enable nil))
       (latex-index-pulldown--fill map (latex-index-pulldown-tree entries)
                                   counter)
-      (when (memq latex-index-pulldown-float-placement '(separate both))
-        (when (cl-some (lambda (e) (memq (plist-get e :type) '(figure table)))
-                       entries)
+      (when (latex-index-pulldown--floats-separate-p)
+        (when (cl-some #'latex-index-pulldown--float-p entries)
           (latex-index-pulldown--add-separator map counter))
         (latex-index-pulldown--add-float-list
          map counter entries 'figure "List of Figures")
@@ -898,13 +976,14 @@ the current buffer."
 
 (defun latex-index-pulldown--menu-filter (_ignored)
   "Rebuild the menu each time it opens.
-Return a placeholder keymap when the buffer is not a LaTeX file."
+Return a placeholder keymap that shows the error message when the
+menu cannot be built, for example in a buffer with no file."
   (condition-case err
       (latex-index-pulldown-keymap)
     (error
      (let ((map (make-sparse-keymap latex-index-pulldown-menu-title)))
        (define-key map [latex-index-pulldown-error]
-                   (list 'menu-item (error-message-string err) 'ignore :enable nil))
+         (list 'menu-item (error-message-string err) 'ignore :enable nil))
        map))))
 
 ;;;###autoload
@@ -922,33 +1001,19 @@ keyboard, show it at point."
          (choice (x-popup-menu position map)))
     (when choice
       (let ((cmd (lookup-key map (apply #'vector choice))))
-        (when (and (consp cmd) (eq (car cmd) 'menu-item))
+        (when (eq (car-safe cmd) 'menu-item)
           (setq cmd (nth 2 cmd)))
         (when (commandp cmd)
           (call-interactively cmd))))))
 
 ;;;; Minor mode, menu bar and context menu
 
-(defcustom latex-index-pulldown-context-menu-title "Table of Contents"
-  "Label of the submenu added to the right-click context menu."
-  :type 'string)
-
-(defcustom latex-index-pulldown-context-menu-position 'top
-  "Where the table of contents goes in the right-click menu.
-`top' puts it first and `bottom' puts it last."
-  :type '(choice (const top) (const bottom)))
-
-(defcustom latex-index-pulldown-enable-context-menu-mode t
-  "When non-nil, turning on the minor mode also turns on `context-menu-mode'.
-The right-click menu only appears while `context-menu-mode' is on."
-  :type 'boolean)
-
 (defvar latex-index-pulldown-mode-map
   (let ((map (make-sparse-keymap)))
     (define-key map [menu-bar latex-index-pulldown]
-                `(menu-item ,latex-index-pulldown-menu-title
-                            ,(make-sparse-keymap latex-index-pulldown-menu-title)
-                            :filter latex-index-pulldown--menu-filter))
+      `(menu-item ,latex-index-pulldown-menu-title
+                  ,(make-sparse-keymap latex-index-pulldown-menu-title)
+                  :filter latex-index-pulldown--menu-filter))
     map)
   "Keymap for `latex-index-pulldown-mode'.
 It holds the menu-bar entry.  Bind `latex-index-pulldown-popup' here
@@ -997,6 +1062,8 @@ mode, such as a file that holds only \\include lines.
           (context-menu-mode 1)))
     (remove-hook 'context-menu-functions
                  #'latex-index-pulldown-context-menu t)))
+
+;;;; Outline buffer
 
 ;;;###autoload
 (defun latex-index-pulldown-show-outline ()
